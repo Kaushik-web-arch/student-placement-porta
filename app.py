@@ -3,22 +3,25 @@
 Portfolio maintainer: Kaushik Santhosh
 """
 
-from flask import Flask, render_template, request, redirect, session, flash
+from flask import Flask, render_template, request, redirect, session, flash, url_for
 import pymysql
 import pandas as pd
-import random
 import string
 import os
 import secrets
 from datetime import date
 from dotenv import load_dotenv
+from zipfile import BadZipFile
+from xlrd import XLRDError
 from werkzeug.security import check_password_hash, generate_password_hash
-from werkzeug.utils import secure_filename
+from placement_rules import APPLICATION_STATUSES, drive_details, evaluate_fit, parse_cgpa
 
 load_dotenv()
 
 app = Flask(__name__)
 app.secret_key = os.getenv("SECRET_KEY") or secrets.token_hex(32)
+app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 
 UPLOAD_FOLDER = "uploads"
 app.config["UPLOAD_FOLDER"] = UPLOAD_FOLDER
@@ -68,16 +71,34 @@ def admin_csrf_token():
     return session["admin_csrf_token"]
 
 
-def valid_admin_csrf():
+def has_csrf_token(key):
     submitted = request.form.get("csrf_token", "")
-    expected = session.get("admin_csrf_token", "")
-    return bool(submitted and expected) and secrets.compare_digest(submitted, expected)
+    expected = session.get(key, "")
+    return bool(submitted and expected) and secrets.compare_digest(submitted.encode(), expected.encode())
+
+
+def valid_admin_csrf():
+    return has_csrf_token("admin_csrf_token")
+
+
+def login_csrf_token():
+    if "login_csrf_token" not in session:
+        session["login_csrf_token"] = secrets.token_urlsafe(32)
+    return session["login_csrf_token"]
+
+
+@app.after_request
+def prevent_private_caching(response):
+    if any(key in session for key in ("admin", "student", "student_id", "login_csrf_token")):
+        response.cache_control.no_store = True
+    return response
 
 
 def end_deleted_student_session():
     """End an old browser session after its student account is deleted."""
     session.pop("student", None)
     session.pop("student_id", None)
+    session.pop("student_csrf_token", None)
     flash("This student account is no longer available.", "warning")
     return redirect("/student_login")
 
@@ -98,9 +119,10 @@ def get_session_student(cur):
     return student
 
 
-def refresh_student_attendance_totals(cur):
+def refresh_student_attendance_totals(cur, *, preserve_restrictions=False):
     """Keep missed-drive counts and eligibility aligned with attendance rows."""
-    cur.execute("""
+    preserve = "s.debarred" if preserve_restrictions else "0"
+    cur.execute(f"""
         UPDATE students AS s
         LEFT JOIN (
             SELECT student_id, COUNT(*) AS missed
@@ -109,7 +131,7 @@ def refresh_student_attendance_totals(cur):
             GROUP BY student_id
         ) AS totals ON totals.student_id=s.id
         SET s.missed_companies=COALESCE(totals.missed, 0),
-            s.debarred=CASE WHEN COALESCE(totals.missed, 0) >= 5 THEN 1 ELSE 0 END
+            s.debarred=CASE WHEN COALESCE(totals.missed, 0) >= 5 THEN 1 ELSE {preserve} END
     """)
 
 
@@ -119,16 +141,12 @@ def password_matches(stored_password, entered_password):
         return False
     if stored_password.startswith(("scrypt:", "pbkdf2:")):
         return check_password_hash(stored_password, entered_password)
-    return secrets.compare_digest(stored_password, entered_password)
+    return secrets.compare_digest(stored_password.encode(), entered_password.encode())
 
 
 def generate_password():
-    return ''.join(
-        random.choices(
-            string.ascii_letters + string.digits,
-            k=8
-        )
-    )
+    alphabet = string.ascii_letters + string.digits
+    return "".join(secrets.choice(alphabet) for _ in range(12))
 
 
 @app.route("/")
@@ -138,60 +156,49 @@ def home():
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
-
     if request.method == "POST":
-
-        username = request.form["username"]
-        password = request.form["password"]
-
-        conn = get_db_connection()
-        cur = conn.cursor(pymysql.cursors.DictCursor)
-
-        cur.execute(
-            "SELECT * FROM admins WHERE username=%s",
-            (username,)
-        )
-
-        admin = cur.fetchone()
-
-        conn.close()
+        if not has_csrf_token("login_csrf_token"):
+            flash("Refresh the sign-in page and try again.", "warning")
+            return render_template("login.html", login_csrf_token=login_csrf_token()), 400
+        username = request.form.get("username", "").strip()
+        password = request.form.get("password", "")
+        with get_db_connection() as conn, conn.cursor(pymysql.cursors.DictCursor) as cur:
+            cur.execute("SELECT * FROM admins WHERE username=%s", (username,))
+            admin = cur.fetchone()
 
         if admin and password_matches(admin["password"], password):
-            session["admin"] = username
+            session.pop("login_csrf_token", None)
+            session.pop("admin_csrf_token", None)
+            session["admin"] = admin["username"]
             return redirect("/dashboard")
-
-        flash("Invalid Credentials", "danger")
-
-    return render_template("login.html")
+        flash("Invalid credentials.", "danger")
+    return render_template("login.html", login_csrf_token=login_csrf_token())
 
 
 @app.route("/dashboard")
 def dashboard():
-
     if "admin" not in session:
         return redirect("/login")
 
-    conn = get_db_connection()
-    cur = conn.cursor()
-
-    cur.execute("SELECT COUNT(*) FROM students")
-    students = cur.fetchone()[0]
-
-    cur.execute("SELECT COUNT(*) FROM companies")
-    companies = cur.fetchone()[0]
-
-    cur.execute(
-        "SELECT COUNT(*) FROM students WHERE debarred=1"
-    )
-    debarred = cur.fetchone()[0]
-
-    conn.close()
+    with get_db_connection() as conn, conn.cursor(pymysql.cursors.DictCursor) as cur:
+        cur.execute("""
+            SELECT COUNT(*) AS total, COALESCE(SUM(debarred=1), 0) AS debarred
+            FROM students
+        """)
+        student_counts = cur.fetchone()
+        cur.execute("SELECT COUNT(*) AS total FROM companies")
+        company_count = cur.fetchone()["total"]
+        cur.execute("""
+            SELECT id, company_name, role_title, drive_date
+            FROM companies WHERE drive_date >= %s AND attendance_marked=0
+            ORDER BY drive_date, id LIMIT 5
+        """, (date.today(),))
+        upcoming = cur.fetchall()
+        pipeline = application_counts(cur)
 
     return render_template(
-        "dashboard.html",
-        students=students,
-        companies=companies,
-        debarred=debarred
+        "dashboard.html", students=student_counts["total"], companies=company_count,
+        debarred=student_counts["debarred"], upcoming=upcoming, pipeline=pipeline,
     )
 
 
@@ -420,6 +427,13 @@ def edit_student(student_id):
         branch = request.form.get("branch", "").strip().upper()
         debarred = 1 if request.form.get("status") == "debarred" else 0
 
+        try:
+            cgpa = parse_cgpa(request.form.get("cgpa"))
+        except ValueError as error:
+            conn.close()
+            flash(str(error), "warning")
+            return redirect(f"/edit_student/{student_id}")
+
         if not all((usn, name, email, branch)):
             conn.close()
             flash("USN, name, email and branch are required.", "warning")
@@ -436,6 +450,8 @@ def edit_student(student_id):
                     debarred=%s
                 WHERE id=%s
             """, (usn, usn, name, email, branch, debarred, student_id))
+            if "cgpa" in request.form:
+                cur.execute("UPDATE students SET cgpa=%s WHERE id=%s", (cgpa, student_id))
             conn.commit()
         except pymysql.err.IntegrityError:
             conn.rollback()
@@ -456,138 +472,105 @@ def edit_student(student_id):
 
 @app.route("/upload_students", methods=["GET", "POST"])
 def upload_students():
-
     if "admin" not in session:
         return redirect("/login")
+    if request.method == "GET":
+        return render_template("upload_students.html", csrf_token=admin_csrf_token())
 
-    if request.method == "POST":
+    if not valid_admin_csrf():
+        flash("The request expired. Refresh the page and try again.", "warning")
+        return redirect("/upload_students")
 
-        file = request.files.get("file")
+    file = request.files.get("file")
+    if not file or not file.filename:
+        flash("Choose a spreadsheet or CSV to upload.", "warning")
+        return redirect("/upload_students")
+    extension = os.path.splitext(file.filename)[1].lower()
+    if extension not in {".xlsx", ".xls", ".csv"}:
+        flash("Only .xlsx, .xls, or .csv files are supported.", "danger")
+        return redirect("/upload_students")
 
-        if not file or not file.filename:
-            flash("Choose an Excel file to upload.", "warning")
+    try:
+        if extension == ".csv":
+            data = pd.read_csv(file.stream, dtype=str, keep_default_na=False)
+        else:
+            data = pd.read_excel(file.stream, dtype=str, keep_default_na=False,
+                                 engine="openpyxl" if extension == ".xlsx" else "xlrd")
+    except (ValueError, OSError, ImportError, BadZipFile, XLRDError):
+        flash("That spreadsheet couldn't be read. Check its format and try again.", "danger")
+        return redirect("/upload_students")
+
+    data.columns = data.columns.str.strip()
+    required = {"USN", "Name", "Email", "Branch"}
+    if missing := required.difference(data.columns):
+        flash("Missing columns: " + ", ".join(sorted(missing)), "danger")
+        return redirect("/upload_students")
+    if data.empty or len(data) > 500:
+        flash("Upload between 1 and 500 student rows at a time.", "warning")
+        return redirect("/upload_students")
+
+    candidates = []
+    for line, row in enumerate(data.to_dict("records"), start=2):
+        usn, name, email, branch = (row[key].strip() for key in ("USN", "Name", "Email", "Branch"))
+        try:
+            cgpa = parse_cgpa(row.get("CGPA"))
+        except ValueError as error:
+            flash(f"Row {line}: {error}", "warning")
             return redirect("/upload_students")
-
-        extension = os.path.splitext(file.filename)[1].lower()
-        if extension not in {".xlsx", ".xls", ".csv"}:
-            flash("Only .xlsx, .xls, or .csv files are supported.", "danger")
+        if not (0 < len(usn) <= 30 and 0 < len(name) <= 100 and
+                0 < len(branch) <= 50 and 0 < len(email) <= 100 and "@" in email):
+            flash(f"Row {line}: enter a USN, name, email, and branch.", "warning")
             return redirect("/upload_students")
+        candidates.append((usn.upper(), name, email, branch.upper(), cgpa))
 
-        safe_name = secure_filename(file.filename)
-
-        filepath = os.path.join(
-            app.config["UPLOAD_FOLDER"],
-            safe_name
-        )
-
-        file.save(filepath)
-
-        df = pd.read_csv(filepath) if extension == ".csv" else pd.read_excel(filepath)
-
-        required_columns = {"USN", "Name", "Email", "Branch"}
-        missing_columns = required_columns.difference(df.columns)
-        if missing_columns:
-            flash(
-                "Missing columns: " + ", ".join(sorted(missing_columns)),
-                "danger",
-            )
-            return redirect("/upload_students")
-
-        conn = get_db_connection()
+    credentials = []
+    duplicates = 0
+    with get_db_connection() as conn, conn.cursor() as cur:
         ensure_student_admin_columns(conn)
-        cur = conn.cursor(pymysql.cursors.DictCursor)
-
-        credentials = []
-
-        for _, row in df.iterrows():
-
-            username = row["USN"]
-
+        for usn, name, email, branch, cgpa in candidates:
             temporary_password = generate_password()
-
             try:
-
                 cur.execute("""
-                    INSERT INTO students
-                    (
-                        usn,
-                        username,
-                        name,
-                        email,
-                        branch,
-                        password,
-                        temporary_password
-                    )
-                    VALUES(%s,%s,%s,%s,%s,%s,%s)
-                """, (
-                    row["USN"],
-                    username,
-                    row["Name"],
-                    row["Email"],
-                    row["Branch"],
-                    generate_password_hash(temporary_password),
-                    temporary_password
-                ))
-
-                credentials.append({
-                    "usn": row["USN"],
-                    "name": row["Name"],
-                    "temporary_password": temporary_password,
-                })
-
-            except Exception as e:
-                print("UPLOAD ERROR:", e)
-
+                    INSERT INTO students (usn, username, name, email, branch, cgpa, password, temporary_password)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                """, (usn, usn, name, email, branch, cgpa,
+                      generate_password_hash(temporary_password), temporary_password))
+            except pymysql.err.IntegrityError as error:
+                if not error.args or error.args[0] != 1062:
+                    raise
+                duplicates += 1
+                continue
+            credentials.append({"usn": usn, "name": name, "temporary_password": temporary_password})
         conn.commit()
-        conn.close()
+    if duplicates:
+        flash(f"Skipped {duplicates} existing or duplicate student record(s).", "info")
+    return render_template("upload_result.html", credentials=credentials)
 
-        return render_template(
-            "upload_result.html",
-            credentials=credentials,
-        )
-
-    return render_template(
-        "upload_students.html"
-    )
 
 @app.route("/student_login", methods=["GET", "POST"])
 def student_login():
-
     if request.method == "POST":
+        if not has_csrf_token("login_csrf_token"):
+            flash("Refresh the sign-in page and try again.", "warning")
+            return render_template("student_login.html", login_csrf_token=login_csrf_token()), 400
+        username = request.form.get("username", "").strip().upper()
+        password = request.form.get("password", "")
+        with get_db_connection() as conn, conn.cursor(pymysql.cursors.DictCursor) as cur:
+            cur.execute(
+                "SELECT id, usn, username, password, first_login FROM students WHERE username=%s",
+                (username,),
+            )
+            student = cur.fetchone()
 
-        username = request.form["username"]
-        password = request.form["password"]
+        if student and password_matches(student["password"], password):
+            session.pop("login_csrf_token", None)
+            session.pop("student_csrf_token", None)
+            session["student_id"] = student["id"]
+            session["student"] = student["usn"]
+            return redirect("/change_password" if student["first_login"] else "/student_dashboard")
+        flash("Invalid credentials.", "danger")
+    return render_template("student_login.html", login_csrf_token=login_csrf_token())
 
-        conn = get_db_connection()
-        ensure_student_admin_columns(conn)
-        cur = conn.cursor(pymysql.cursors.DictCursor)
-
-        cur.execute("""
-            SELECT id, usn, username, password, first_login
-            FROM students
-            WHERE username=%s
-        """, (username,))
-
-        student = cur.fetchone()
-
-        conn.close()
-
-        if student:
-            db_password = student["password"]
-
-            if password_matches(db_password, password):
-
-                session["student_id"] = student["id"]
-                session["student"] = student["usn"]
-
-                if student["first_login"] == 1:
-                    return redirect("/change_password")
-
-                return redirect("/student_dashboard")
-
-        flash("Invalid Credentials", "danger")
-
-    return render_template("student_login.html")
 
 @app.route("/student_logout")
 def student_logout():
@@ -595,6 +578,7 @@ def student_logout():
     # Remove student session only
     session.pop("student", None)
     session.pop("student_id", None)
+    session.pop("student_csrf_token", None)
 
     flash("Logged out successfully!", "success")
 
@@ -602,42 +586,30 @@ def student_logout():
 
 @app.route("/change_password", methods=["GET", "POST"])
 def change_password():
-
     if "student" not in session and "student_id" not in session:
         return redirect("/student_login")
-
     if request.method == "POST":
+        if not has_csrf_token("student_csrf_token"):
+            flash("Refresh the password form and try again.", "warning")
+            return render_template("change_password.html", csrf_token=student_csrf_token()), 400
+        new_password = request.form.get("new_password", "")
+        if not 8 <= len(new_password) <= 128 or not new_password.strip():
+            flash("Choose a password between 8 and 128 characters.", "warning")
+            return render_template("change_password.html", csrf_token=student_csrf_token()), 400
 
-        new_password = request.form["new_password"]
-
-        conn = get_db_connection()
-        ensure_student_admin_columns(conn)
-        cur = conn.cursor(pymysql.cursors.DictCursor)
-        student = get_session_student(cur)
-
-        if not student:
-            conn.close()
-            return end_deleted_student_session()
-
-        cur.execute("""
-            UPDATE students
-            SET password=%s,
-                first_login=0,
-                temporary_password=NULL
-            WHERE id=%s
-        """, (
-            generate_password_hash(new_password),
-            student["id"]
-        ))
-
-        conn.commit()
-        conn.close()
-
+        with get_db_connection() as conn, conn.cursor(pymysql.cursors.DictCursor) as cur:
+            ensure_student_admin_columns(conn)
+            student = get_session_student(cur)
+            if not student:
+                return end_deleted_student_session()
+            cur.execute("""
+                UPDATE students SET password=%s, first_login=0, temporary_password=NULL WHERE id=%s
+            """, (generate_password_hash(new_password), student["id"]))
+            conn.commit()
+        session.pop("student_csrf_token", None)
         return redirect("/student_dashboard")
+    return render_template("change_password.html", csrf_token=student_csrf_token())
 
-    return render_template(
-        "change_password.html"
-    )
 
 @app.route("/student_dashboard")
 def student_dashboard():
@@ -705,49 +677,148 @@ def student_dashboard():
         progress=progress
     )
 
+def student_csrf_token():
+    if "student_csrf_token" not in session:
+        session["student_csrf_token"] = secrets.token_urlsafe(32)
+    return session["student_csrf_token"]
+
+
+def application_counts(cur):
+    cur.execute("SELECT status, COUNT(*) AS total FROM applications GROUP BY status")
+    counts = dict.fromkeys(APPLICATION_STATUSES, 0)
+    counts.update((row["status"], row["total"]) for row in cur.fetchall())
+    return counts
+
+
 @app.route("/student_companies")
 def student_companies():
-
     if "student" not in session and "student_id" not in session:
         return redirect("/student_login")
 
-    conn = get_db_connection()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    today = date.today()
+    with get_db_connection() as conn, conn.cursor(pymysql.cursors.DictCursor) as cur:
+        student = get_session_student(cur)
+        if not student:
+            return end_deleted_student_session()
+        cur.execute("""
+            SELECT companies.*, attendance.status AS attendance_status,
+                   applications.status AS application_status
+            FROM companies
+            LEFT JOIN attendance ON attendance.id=(
+                SELECT MAX(latest.id) FROM attendance AS latest
+                WHERE latest.company_id=companies.id AND latest.student_id=%s
+            )
+            LEFT JOIN applications ON companies.id=applications.company_id AND applications.student_id=%s
+            ORDER BY (companies.drive_date IS NULL), (companies.drive_date < %s),
+                     companies.drive_date ASC, companies.id ASC
+        """, (student["id"], student["id"], today))
+        companies = cur.fetchall()
 
-    student = get_session_student(cur)
-
-    if not student:
-        conn.close()
-        return end_deleted_student_session()
-
-    # Get all companies with student's attendance
-    cur.execute("""
-        SELECT
-            companies.id,
-            companies.company_name,
-            companies.drive_date,
-            
-            attendance.status AS attendance_status
-
-        FROM companies
-
-        LEFT JOIN attendance
-        ON companies.id = attendance.company_id
-        AND attendance.student_id = %s
-
-        ORDER BY companies.drive_date DESC
-    """, (student["id"],))
-
-    companies = cur.fetchall()
-
-    conn.close()
+    for company in companies:
+        company["application_deadline"] = company.get("application_deadline") or company.get("drive_date")
+        company["fit"] = evaluate_fit(student, company, today)
+        company["application_status"] = company.get("application_status")
 
     return render_template(
-        "student_companies.html",
-        companies=companies,
-        student=student,
-        today=date.today()
+        "student_companies.html", companies=companies, student=student, today=today,
+        csrf_token=student_csrf_token(),
     )
+
+
+@app.post("/drives/<int:company_id>/apply")
+def apply_to_drive(company_id):
+    if "student" not in session and "student_id" not in session:
+        return redirect("/student_login")
+    if not has_csrf_token("student_csrf_token"):
+        flash("The request expired. Refresh the page and try again.", "warning")
+        return redirect("/student_companies")
+
+    with get_db_connection() as conn, conn.cursor(pymysql.cursors.DictCursor) as cur:
+        student = get_session_student(cur)
+        if not student:
+            return end_deleted_student_session()
+
+        cur.execute("SELECT * FROM companies WHERE id=%s FOR UPDATE", (company_id,))
+        drive = cur.fetchone()
+        if not drive:
+            flash("That drive is no longer available.", "warning")
+            return redirect("/student_companies")
+
+        cur.execute("SELECT id FROM applications WHERE student_id=%s AND company_id=%s", (student["id"], company_id))
+        if cur.fetchone():
+            flash("You already applied to this drive.", "info")
+            return redirect("/student_companies")
+
+        fit = evaluate_fit(student, drive, date.today())
+        if not fit["can_apply"]:
+            flash(fit["reasons"][0], "warning")
+            return redirect("/student_companies")
+
+        try:
+            cur.execute("INSERT INTO applications (student_id, company_id) VALUES (%s, %s)", (student["id"], company_id))
+            conn.commit()
+        except pymysql.err.IntegrityError as error:
+            conn.rollback()
+            if not error.args or error.args[0] != 1062:
+                raise
+            flash("You already applied to this drive.", "info")
+            return redirect("/student_companies")
+
+    flash("Application submitted. You can track it here.", "success")
+    return redirect("/student_companies")
+
+
+@app.get("/applications")
+def applications():
+    if "admin" not in session:
+        return redirect("/login")
+    status_filter = request.args.get("status", "")
+    if status_filter not in APPLICATION_STATUSES:
+        status_filter = ""
+    with get_db_connection() as conn, conn.cursor(pymysql.cursors.DictCursor) as cur:
+        status_counts = application_counts(cur)
+        query = """
+            SELECT a.id, a.status, a.applied_at, a.updated_at,
+                   s.name AS student_name, s.usn, s.branch, c.company_name, c.role_title
+            FROM applications AS a
+            JOIN students AS s ON a.student_id=s.id
+            JOIN companies AS c ON a.company_id=c.id
+        """
+        if status_filter:
+            cur.execute(query + " WHERE a.status=%s ORDER BY a.updated_at DESC, a.id DESC", (status_filter,))
+        else:
+            cur.execute(query + " ORDER BY a.updated_at DESC, a.id DESC")
+        rows = cur.fetchall()
+
+    return render_template(
+        "applications.html", applications=rows, status_counts=status_counts,
+        statuses=APPLICATION_STATUSES, status_filter=status_filter, csrf_token=admin_csrf_token(),
+    )
+
+
+@app.post("/applications/<int:application_id>/status")
+def update_application_status(application_id):
+    if "admin" not in session:
+        return redirect("/login")
+    status = request.form.get("status", "")
+    status_filter = request.form.get("status_filter", "")
+    location = url_for("applications", **({"status": status_filter} if status_filter in APPLICATION_STATUSES else {}))
+    if not valid_admin_csrf() or status not in APPLICATION_STATUSES:
+        flash("Use a valid application status and try again.", "warning")
+        return redirect(location)
+
+    with get_db_connection() as conn, conn.cursor() as cur:
+        cur.execute("SELECT status FROM applications WHERE id=%s FOR UPDATE", (application_id,))
+        existing = cur.fetchone()
+        if not existing:
+            flash("That application no longer exists.", "warning")
+            return redirect(location)
+        if existing[0] != status:
+            cur.execute("UPDATE applications SET status=%s WHERE id=%s", (status, application_id))
+            conn.commit()
+    flash("Application status saved.", "success")
+    return redirect(location)
+
 
 @app.route("/student_profile")
 def student_profile():
@@ -792,103 +863,63 @@ def student_profile():
 
 @app.route("/add_company", methods=["GET", "POST"])
 def add_company():
-
     if "admin" not in session:
         return redirect("/login")
-
     if request.method == "POST":
+        if not valid_admin_csrf():
+            flash("The request expired. Please try again.", "danger")
+            return redirect("/add_company")
+        try:
+            values = drive_details(request.form)
+        except ValueError as error:
+            flash(str(error), "warning")
+            return render_template("add_company.html", company=request.form, csrf_token=admin_csrf_token()), 400
 
-        company_name = request.form["company_name"]
-        drive_date = request.form["drive_date"]
+        with get_db_connection() as conn, conn.cursor() as cur:
+            cur.execute("""
+                INSERT INTO companies (company_name, drive_date, role_title, description,
+                                       eligible_branches, min_cgpa, application_deadline)
+                VALUES (%s,%s,%s,%s,%s,%s,%s)
+            """, values)
+            conn.commit()
 
-        conn = get_db_connection()
-        cur = conn.cursor()
-
-        cur.execute("""
-            INSERT INTO companies
-            (
-                company_name,
-                drive_date
-            )
-            VALUES
-            (%s,%s)
-        """,
-        (
-            company_name,
-            drive_date
-        ))
-
-        conn.commit()
-        conn.close()
-
-        flash("Company Added Successfully", "success")
-
+        flash("Placement drive created.", "success")
         return redirect("/companies")
+    return render_template("add_company.html", company={}, csrf_token=admin_csrf_token())
 
-    return render_template("add_company.html")
 
 @app.route("/edit_company/<int:id>", methods=["GET", "POST"])
 def edit_company(id):
-
     if "admin" not in session:
         return redirect("/login")
 
-    conn = get_db_connection()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    with get_db_connection() as conn, conn.cursor(pymysql.cursors.DictCursor) as cur:
+        cur.execute("SELECT * FROM companies WHERE id=%s", (id,))
+        company = cur.fetchone()
+        if not company:
+            flash("Placement drive not found.", "warning")
+            return redirect("/companies")
+        if request.method == "POST":
+            if not valid_admin_csrf():
+                flash("The request expired. Please try again.", "danger")
+                return redirect(f"/edit_company/{id}")
+            try:
+                values = drive_details(request.form)
+            except ValueError as error:
+                flash(str(error), "warning")
+                return render_template("edit_company.html", company=dict(request.form, id=id), csrf_token=admin_csrf_token()), 400
 
-    if request.method == "POST":
+            cur.execute("""
+                UPDATE companies SET company_name=%s, drive_date=%s, role_title=%s,
+                    description=%s, eligible_branches=%s, min_cgpa=%s, application_deadline=%s
+                WHERE id=%s
+            """, (*values, id))
+            conn.commit()
+            flash("Placement drive updated.", "success")
+            return redirect("/companies")
 
-        if not valid_admin_csrf():
-            conn.close()
-            flash("The request expired. Please try again.", "danger")
-            return redirect(f"/edit_company/{id}")
+    return render_template("edit_company.html", company=company, csrf_token=admin_csrf_token())
 
-        company_name = request.form.get("company_name", "").strip()
-        drive_date = request.form.get("drive_date", "").strip()
-
-        if not company_name or not drive_date:
-            conn.close()
-            flash("Company name and drive date are required.", "warning")
-            return redirect(f"/edit_company/{id}")
-
-        cur.execute("""
-            UPDATE companies
-            SET company_name=%s,
-                drive_date=%s
-            WHERE id=%s
-        """, (
-            company_name,
-            drive_date,
-            id
-        ))
-
-        conn.commit()
-        conn.close()
-
-        flash("Placement Drive Updated Successfully!", "success")
-
-        return redirect("/companies")
-
-    cur.execute("""
-        SELECT *
-        FROM companies
-        WHERE id=%s
-    """, (id,))
-
-    company = cur.fetchone()
-
-    if not company:
-        conn.close()
-        flash("Placement drive not found.", "warning")
-        return redirect("/companies")
-
-    conn.close()
-
-    return render_template(
-        "edit_company.html",
-        company=company,
-        csrf_token=admin_csrf_token()
-    )
 
 @app.route("/delete_company/<int:id>", methods=["POST"])
 def delete_company(id):
@@ -988,102 +1019,53 @@ def attendance():
 
 @app.route("/mark_attendance/<int:company_id>", methods=["GET", "POST"])
 def mark_attendance(company_id):
-
     if "admin" not in session:
         return redirect("/login")
 
-    conn = get_db_connection()
-    cur = conn.cursor(pymysql.cursors.DictCursor)
+    with get_db_connection() as conn, conn.cursor(pymysql.cursors.DictCursor) as cur:
+        if request.method == "POST" and not valid_admin_csrf():
+            flash("The request expired. Refresh the page and try again.", "warning")
+            return redirect(url_for("mark_attendance", company_id=company_id))
 
-    # Get company details
-    cur.execute("""
-        SELECT *
-        FROM companies
-        WHERE id=%s
-    """, (company_id,))
-    company = cur.fetchone()
+        query = "SELECT * FROM companies WHERE id=%s"
+        cur.execute(query + (" FOR UPDATE" if request.method == "POST" else ""), (company_id,))
+        company = cur.fetchone()
+        if not company:
+            flash("Placement drive not found.", "warning")
+            return redirect("/attendance")
+        if company["attendance_marked"]:
+            return redirect(url_for("view_attendance", company_id=company_id))
 
-    # Get all students
-    cur.execute("""
-        SELECT *
-        FROM students
-        ORDER BY usn
-    """)
-    students = cur.fetchall()
+        cur.execute("SELECT id, usn, name, branch FROM students ORDER BY usn")
+        students = cur.fetchall()
 
-    # Save Attendance
-    if request.method == "POST":
+        if request.method == "POST":
+            if not students:
+                flash("Add students before recording attendance.", "warning")
+                return redirect("/students")
+            records = [(student["id"], request.form.get(str(student["id"])) or
+                        request.form.get(f"attendance_{student['id']}")) for student in students]
+            if any(status not in {"Attended", "Missed"} for _, status in records):
+                flash("Mark each student Attended or Missed before saving.", "warning")
+                return render_template("mark_attendance.html", company=company, students=students,
+                                       csrf_token=admin_csrf_token()), 400
 
-        for student in students:
+            cur.execute("SELECT student_id FROM attendance WHERE company_id=%s", (company_id,))
+            existing = {row["student_id"] for row in cur.fetchall()}
+            new_records = [(student_id, company_id, status) for student_id, status in records
+                           if student_id not in existing]
+            if new_records:
+                cur.executemany("INSERT INTO attendance (student_id, company_id, status) VALUES (%s,%s,%s)",
+                                new_records)
+            refresh_student_attendance_totals(cur, preserve_restrictions=True)
+            cur.execute("UPDATE companies SET attendance_marked=1 WHERE id=%s", (company_id,))
+            conn.commit()
+            flash("Drive attendance saved.", "success")
+            return redirect("/attendance")
+    return render_template("mark_attendance.html", company=company, students=students,
+                           csrf_token=admin_csrf_token())
 
-            status = request.form.get(str(student["id"]))
 
-            # Check if attendance already exists
-            cur.execute("""
-                SELECT id
-                FROM attendance
-                WHERE student_id=%s
-                AND company_id=%s
-            """, (
-                student["id"],
-                company_id
-            ))
-
-            existing = cur.fetchone()
-
-            if existing:
-                continue
-
-            # Save attendance
-            cur.execute("""
-                INSERT INTO attendance
-                (student_id, company_id, status)
-                VALUES(%s,%s,%s)
-            """, (
-                student["id"],
-                company_id,
-                status
-            ))
-
-            # Update missed count
-            if status == "Missed":
-
-                cur.execute("""
-                    UPDATE students
-                    SET missed_companies = missed_companies + 1
-                    WHERE id=%s
-                """, (student["id"],))
-
-            # Debar student after 5 missed drives
-            cur.execute("""
-                UPDATE students
-                SET debarred = 1
-                WHERE id=%s
-                AND missed_companies >= 5
-            """, (student["id"],))
-
-        # Mark company attendance as completed
-        cur.execute("""
-            UPDATE companies
-            SET attendance_marked = 1
-            WHERE id=%s
-        """, (company_id,))
-
-        conn.commit()
-        conn.close()
-
-        flash("Attendance Saved Successfully", "success")
-
-        return redirect("/attendance")
-
-    conn.close()
-
-    return render_template(
-        "mark_attendance.html",
-        company=company,
-        students=students
-    )
-    
 @app.route("/view_attendance/<int:company_id>")
 def view_attendance(company_id):
 
@@ -1129,83 +1111,11 @@ def view_attendance(company_id):
         attendance=attendance
     )
 
-@app.route("/save_attendance/<int:company_id>", methods=["POST"])
+@app.post("/save_attendance/<int:company_id>")
 def save_attendance(company_id):
+    """Keep the old form endpoint pointed at the same validated write path."""
+    return mark_attendance(company_id)
 
-    if "admin" not in session:
-        return redirect("/login")
-
-    conn = get_db_connection()
-    cur = conn.cursor()
-
-    # Get all students
-    cur.execute("SELECT id FROM students")
-    students = cur.fetchall()
-
-    for student in students:
-
-        student_id = student[0]
-
-        status = request.form.get(f"attendance_{student_id}")
-
-        # Save attendance
-        cur.execute("""
-            INSERT INTO attendance
-            (
-                student_id,
-                company_id,
-                status
-            )
-            VALUES(%s,%s,%s)
-        """, (
-            student_id,
-            company_id,
-            status
-        ))
-
-        # Count missed drives
-        cur.execute("""
-            SELECT COUNT(*)
-            FROM attendance
-            WHERE student_id=%s
-            AND status='Missed'
-        """, (student_id,))
-
-        missed = cur.fetchone()[0]
-
-        # Update missed count
-        cur.execute("""
-            UPDATE students
-            SET missed_companies=%s
-            WHERE id=%s
-        """, (
-            missed,
-            student_id
-        ))
-
-        # Debar after 5 misses
-        if missed >= 5:
-
-            cur.execute("""
-                UPDATE students
-                SET debarred=1
-                WHERE id=%s
-            """, (student_id,))
-
-        else:
-
-            cur.execute("""
-                UPDATE students
-                SET debarred=0
-                WHERE id=%s
-            """, (student_id,))
-
-    conn.commit()
-    conn.close()
-
-    flash("Attendance Saved Successfully", "success")
-
-    return redirect("/companies")
 
 @app.route("/logout")
 def logout():

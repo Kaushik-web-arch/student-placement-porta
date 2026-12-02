@@ -9,6 +9,12 @@ class FakeCursor:
         self.state = state
         self.result = None
 
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return None
+
     def execute(self, query, params=None):
         sql = " ".join(query.split()).lower()
         params = params or ()
@@ -49,8 +55,7 @@ class FakeCursor:
             for company in self.state["companies"]:
                 record = next((item for item in self.state["attendance"] if item["student_id"] == student_id and item["company_id"] == company["id"]), None)
                 rows.append({
-                    "id": company["id"], "company_name": company["company_name"],
-                    "drive_date": company["drive_date"],
+                    **company,
                     "attendance_status": None if record is None else record["status"],
                 })
             self.result = rows
@@ -99,9 +104,11 @@ class FakeCursor:
             student = next((item for item in self.state["students"] if item["username"] == params[0]), None)
             self.result = None if student is None else student.copy()
         elif "update companies set company_name=" in sql:
-            company_name, drive_date, company_id = params
+            company_name, drive_date, role_title, description, eligible_branches, min_cgpa, deadline, company_id = params
             company = self._company_by_id(company_id)
-            company.update(company_name=company_name, drive_date=date.fromisoformat(drive_date))
+            company.update(company_name=company_name, drive_date=drive_date, role_title=role_title,
+                           description=description, eligible_branches=eligible_branches, min_cgpa=min_cgpa,
+                           application_deadline=deadline)
             self.result = None
         elif "delete from companies" in sql:
             company_id = params[0]
@@ -135,6 +142,12 @@ class FakeCursor:
 class FakeConnection:
     def __init__(self, state):
         self.state = state
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
 
     def cursor(self, *_args, **_kwargs):
         return FakeCursor(self.state)
@@ -195,7 +208,10 @@ class AdminStudentControlTests(unittest.TestCase):
     def test_student_private_password_clears_temporary_password(self):
         with self.client.session_transaction() as session:
             session["student"] = "SPP001"
-        response = self.client.post("/change_password", data={"new_password": "PrivatePass9"})
+            session["student_csrf_token"] = "student-token"
+        response = self.client.post("/change_password", data={
+            "new_password": "PrivatePass9", "csrf_token": "student-token",
+        })
         self.assertEqual(response.status_code, 302)
         self.assertIsNone(self.state["students"][0]["temporary_password"])
         self.assertEqual(self.state["students"][0]["first_login"], 0)
@@ -216,7 +232,12 @@ class AdminStudentControlTests(unittest.TestCase):
         for key in ("attendance", "feedback", "attempts", "notifications", "results"):
             self.assertEqual(self.state[key], [])
 
-        login = self.client.post("/student_login", data={"username": "SPP001", "password": "Temp1234"})
+        self.client.get("/student_login")
+        with self.client.session_transaction() as session:
+            token = session["login_csrf_token"]
+        login = self.client.post("/student_login", data={
+            "username": "SPP001", "password": "Temp1234", "csrf_token": token,
+        })
         self.assertEqual(login.status_code, 200)
         self.assertIn("Student access", login.get_data(as_text=True))
 

@@ -1,0 +1,16 @@
+{% from "_studio_macros.html" import brand, notices %}
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Campus recruiting, clearer{% endblock %} · Placement Studio</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='css/studio.css') }}">
+<script src="{{ url_for('static', filename='js/studio.js') }}" defer></script>
+</head>
+<body class="studio-public">
+<a class="studio-skip" href="#main">Skip to main content</a>
+<header class="studio-public-header">{{ brand() }}<span>BUILT FOR CAMPUS PLACEMENT</span></header>
+<main id="main" tabindex="-1">{% block content %}{% endblock %}</main>
+<footer class="studio-public-footer"><span>PLACEMENT STUDIO</span><span>Designed and built by Kaushik Santhosh</span></footer>
+</body>
+</html>

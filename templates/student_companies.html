@@ -1,131 +1,37 @@
 {% extends "student_layout.html" %}
-
+{% from "_studio_macros.html" import flag, empty %}
+{% block title %}Opportunities{% endblock %}
 {% block content %}
-
-<div class="container-fluid">
-
-    <div class="card shadow rounded-4 border-0">
-
-        <div class="card-header bg-primary text-white">
-
-            <h3>
-
-                Placement Drives
-
-            </h3>
-
-        </div>
-
-        <div class="card-body">
-
-            <table class="table table-hover align-middle">
-
-                <thead class="table-dark">
-
-                    <tr>
-
-                        <th>Company</th>
-
-                        <th>Drive Date</th>
-
-                        <th>Drive Status</th>
-
-                        <th>My Status</th>
-
-                    </tr>
-
-                </thead>
-
-                <tbody>
-
-                {% for company in companies %}
-
-                <tr>
-
-                    <td>
-
-                        {{ company.company_name }}
-
-                    </td>
-
-                    <td>
-
-                        {{ company.drive_date }}
-
-                    </td>
-
-                    <!-- Drive Status -->
-
-                    <td>
-
-                    {% if company.drive_date <= today %}
-
-                        <span class="badge bg-success">
-                            Completed
-                        </span>
-
-                    {% else %}
-
-                        <span class="badge bg-warning text-dark">
-                            Upcoming
-                        </span>
-
-                    {% endif %}
-
-                    </td>
-
-                    <!-- Student Status -->
-
-                    <td>
-
-                        {% if company.attendance_status=="Attended" %}
-
-                            <span class="badge bg-success">
-
-                                Attended
-
-                            </span>
-
-                        {% elif company.attendance_status=="Missed" %}
-
-                            <span class="badge bg-danger">
-
-                                Missed
-
-                            </span>
-
-                        {% elif company.drive_date <= today %}
-
-                            <span class="badge bg-secondary">
-
-                                Attendance Pending
-
-                            </span>
-
-                        {% else %}
-
-                            <span class="badge bg-primary">
-
-                                Yet To Attend
-
-                            </span>
-
-                        {% endif %}
-
-                    </td>
-
-                </tr>
-
-                {% endfor %}
-
-                </tbody>
-
-            </table>
-
-        </div>
-
-    </div>
-
+{% set fit_colors = {'Eligible':'green','Needs profile':'amber','Not eligible':'red','Closed':'neutral'} %}
+{% set application_colors = {'Applied':'blue','Shortlisted':'amber','Offered':'green','Not selected':'neutral'} %}
+<div class="studio-section-head"><div><p class="studio-kicker">02 / MY PLACEMENTS</p><h1>Opportunities</h1><p>Check your fit, apply to open drives, and follow each application decision.</p></div></div>
+{% if companies %}
+<section class="studio-panel studio-filters" aria-label="Filter opportunities">
+  <label for="opportunity-search">Search company or role</label>
+  <input id="opportunity-search" type="search" class="form-control" data-opportunity-search placeholder="Search opportunities">
+  <div class="studio-filter-buttons" aria-label="Opportunity views"><button type="button" data-opportunity-filter="all" aria-pressed="true">All drives</button><button type="button" data-opportunity-filter="eligible" aria-pressed="false">Eligible to apply</button><button type="button" data-opportunity-filter="applied" aria-pressed="false">My applications</button></div>
+  <p class="studio-muted" data-opportunity-tally aria-live="polite">{{ companies|length }} opportunities</p>
+</section>
+<div class="studio-opportunities">
+{% for company in companies %}
+{% set fit = company.fit|default({}) %}
+{% set status = company.application_status|default(None) %}
+{% set deadline = company.application_deadline|default(None) or company.drive_date %}
+<article class="studio-panel studio-opportunity" data-opportunity data-eligible="{{ 'yes' if fit.can_apply and not status else 'no' }}" data-applied="{{ 'yes' if status else 'no' }}" data-keywords="{{ company.company_name }} {{ company.role_title|default('',true) }}">
+  <div class="studio-opportunity-top"><div class="studio-company-mark" aria-hidden="true">{{ company.company_name[:2]|upper }}</div><div><p class="studio-kicker">{{ company.company_name }}</p><h2>{{ company.role_title|default('Placement drive', true) }}</h2></div>{{ flag(fit.status, fit_colors.get(fit.status,'neutral')) if fit.status else flag('Upcoming' if company.drive_date and company.drive_date >= today else 'Past drive') }}</div>
+  {% if company.description %}<p class="studio-opportunity-description">{{ company.description }}</p>{% endif %}
+  <dl class="studio-triplet"><div><dt>Drive date</dt><dd>{{ company.drive_date or 'Not announced' }}</dd></div><div><dt>Apply by</dt><dd>{{ deadline or 'Not announced' }}</dd></div><div><dt>Min. CGPA</dt><dd>{{ company.min_cgpa if company.min_cgpa else 'None' }}</dd></div></dl>
+  <div class="studio-fit"><h3>Why this fits or doesn’t</h3>{% if fit.reasons %}<ul>{% for reason in fit.reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% else %}<p class="studio-muted">Fit details are not available for this drive.</p>{% endif %}</div>
+  <div class="studio-opportunity-bottom">
+    <div><small>Application</small>{{ flag(status, application_colors.get(status,'neutral')) if status else flag('Not applied') }}</div>
+    <div><small>Attendance</small>{{ flag(company.attendance_status, 'green' if company.attendance_status == 'Attended' else 'red') if company.attendance_status else flag('Not recorded') }}</div>
+    {% if fit.can_apply and not status %}<form method="post" action="{{ url_for('apply_to_drive', company_id=company.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn btn-primary" type="submit">Apply for this drive ↗</button></form>{% endif %}
+  </div>
+</article>
+{% endfor %}
 </div>
-
+<div data-opportunity-empty hidden>{{ empty('No matching opportunities','Try a different search or choose All drives.') }}</div>
+{% else %}
+{{ empty('No placement drives yet','Once your placement office posts a drive, you can check its requirements here.') }}
+{% endif %}
 {% endblock %}

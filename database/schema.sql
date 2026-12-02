@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS students (
 
     branch VARCHAR(50),
 
+    cgpa DECIMAL(4,2),
+
     password VARCHAR(255),
 
     -- Visible to administrators only until the student chooses a private password.
@@ -72,6 +74,10 @@ CREATE TABLE IF NOT EXISTS companies (
     company_name VARCHAR(100) NOT NULL,
 
     drive_date DATE,
+
+    role_title VARCHAR(120),
+
+    application_deadline DATE,
 
     package FLOAT,
 
@@ -264,4 +270,18 @@ CREATE TABLE IF NOT EXISTS placement_results (
         REFERENCES companies(id)
         ON DELETE CASCADE
 
+);
+
+-- Student applications are separate from attendance and final-result imports.
+CREATE TABLE IF NOT EXISTS applications (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    student_id INT NOT NULL,
+    company_id INT NOT NULL,
+    status ENUM('Applied','Shortlisted','Offered','Not selected') NOT NULL DEFAULT 'Applied',
+    applied_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY one_application_per_drive (student_id, company_id),
+    KEY pipeline_lookup (status, updated_at),
+    FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
+    FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
 );

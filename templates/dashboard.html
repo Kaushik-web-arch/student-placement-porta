@@ -1,5 +1,27 @@
-{% extends "layout.html" %}{% block content %}
-<section class="hero-panel mb-4"><div class="eyebrow">Placement command centre</div><h1>Everything ready for the next drive.</h1><p>Keep student records, placement drives and attendance in one focused workspace.</p></section>
-<div class="row g-3 mb-4"><div class="col-sm-6 col-xl-3"><div class="card dashboard-card"><div class="card-body"><div class="metric-label">Total students</div><div class="metric-value">{{ students }}</div></div></div></div><div class="col-sm-6 col-xl-3"><div class="card dashboard-card"><div class="card-body"><div class="metric-label">Placement drives</div><div class="metric-value">{{ companies }}</div></div></div></div><div class="col-sm-6 col-xl-3"><div class="card dashboard-card"><div class="card-body"><div class="metric-label">Active students</div><div class="metric-value">{{ students - debarred }}</div></div></div></div><div class="col-sm-6 col-xl-3"><div class="card dashboard-card"><div class="card-body"><div class="metric-label">Debarred</div><div class="metric-value">{{ debarred }}</div></div></div></div></div>
-<section class="card"><div class="card-header"><div class="eyebrow">Quick actions</div><h5 class="mb-0 fw-bold">Continue where you left off</h5></div><div class="card-body"><div class="row g-3"><div class="col-md-4"><a class="quick-link" href="/upload_students"><i class="fa-solid fa-cloud-arrow-up"></i><span><strong>Upload students</strong><br><small class="text-muted">Import a CSV or spreadsheet</small></span></a></div><div class="col-md-4"><a class="quick-link" href="/add_company"><i class="fa-solid fa-building-circle-arrow-right"></i><span><strong>Add a placement drive</strong><br><small class="text-muted">Create a company drive</small></span></a></div><div class="col-md-4"><a class="quick-link" href="/attendance"><i class="fa-solid fa-clipboard-check"></i><span><strong>Review attendance</strong><br><small class="text-muted">Record drive participation</small></span></a></div></div></div></section>
+{% extends "layout.html" %}
+{% from "_studio_macros.html" import flag, empty %}
+{% block title %}Operations overview{% endblock %}
+{% block content %}
+<div class="studio-section-head"><div><p class="studio-kicker">01 / OVERVIEW</p><h1>Placement operations</h1><p>Review applications, prepare upcoming drives and keep attendance current.</p></div><a class="btn btn-primary" href="{{ url_for('add_company') }}">＋ New placement drive</a></div>
+<div class="studio-metrics">
+  <article class="studio-panel studio-metric"><span>Student records</span><strong>{{ students }}</strong><a href="{{ url_for('students') }}">Open directory ↗</a></article>
+  <article class="studio-panel studio-metric"><span>Active students</span><strong>{{ students - debarred }}</strong><small>{{ debarred }} debarred</small></article>
+  <article class="studio-panel studio-metric"><span>Total drives</span><strong>{{ companies }}</strong><a href="{{ url_for('companies') }}">Manage drives ↗</a></article>
+  <article class="studio-panel studio-metric"><span>Applied / awaiting review</span><strong>{{ pipeline.get('Applied', 0) if pipeline is defined else 0 }}</strong><a href="{{ url_for('applications', status='Applied') }}">Review applications ↗</a></article>
+</div>
+<div class="studio-split">
+  <section class="studio-panel"><header class="studio-panel-head"><div><p class="studio-kicker">APPLICATIONS</p><h2>Decision pipeline</h2></div><a href="{{ url_for('applications') }}">Open queue ↗</a></header>
+    <div class="studio-pipe">
+      {% for status, mode in [('Applied','blue'),('Shortlisted','amber'),('Offered','green'),('Not selected','neutral')] %}
+      <a class="studio-pipe-row" href="{{ url_for('applications', status=status) }}">{{ flag(status, mode) }}<strong>{{ pipeline.get(status, 0) if pipeline is defined else 0 }}</strong><span aria-hidden="true">↗</span></a>
+      {% endfor %}
+    </div>
+  </section>
+  <section class="studio-panel"><header class="studio-panel-head"><div><p class="studio-kicker">SCHEDULE</p><h2>Upcoming drives</h2></div><a href="{{ url_for('companies') }}">View all ↗</a></header>
+    {% for item in upcoming|default([]) %}
+    <div class="studio-list-row"><div><strong>{{ item.company_name }}</strong><small>{{ item.role_title or 'Placement drive' }}</small></div><time datetime="{{ item.drive_date }}">{{ item.drive_date }}</time></div>
+    {% else %}{{ empty('No upcoming drives', 'Add your next drive to make it available to students.', url_for('add_company'), 'Create a drive') }}{% endfor %}
+  </section>
+</div>
+<section class="studio-quick" aria-label="Quick actions"><a href="{{ url_for('upload_students') }}"><strong>Import student records</strong><small>Upload a CSV or spreadsheet</small></a><a href="{{ url_for('attendance') }}"><strong>Record attendance</strong><small>Mark or review drive participation</small></a></section>
 {% endblock %}

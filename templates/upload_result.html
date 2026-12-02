@@ -1,5 +1,6 @@
 {% extends "layout.html" %}
 
+{% block title %}Import completed{% endblock %}
 {% block content %}
 
 <div class="card shadow border-0">
@@ -8,7 +9,7 @@
             <div>
                 <h3 class="mb-2">Students uploaded</h3>
                 <p class="text-muted mb-0">
-                    Save these temporary passwords now. They are not displayed again.
+                    Temporary passwords are visible to administrators in the student directory until replaced or reset. Share them privately with the intended students.
                 </p>
             </div>
             <a class="btn btn-primary" href="/students">Continue to students</a>
@@ -18,7 +19,7 @@
             Ask every student to change the temporary password during the first login.
         </div>
 
-        <div class="table-responsive mt-3">
+        <div tabindex="0" role="region" aria-label="Temporary credentials" class="table-responsive mt-3">
             <table class="table table-hover align-middle">
                 <thead>
                     <tr>

@@ -1,0 +1,21 @@
+{% extends "layout.html" %}
+{% set company = company|default({}) %}
+{% block title %}{{ 'Edit' if editing else 'New' }} placement drive{% endblock %}
+{% block content %}
+<div class="studio-section-head"><div><p class="studio-kicker">PLACEMENT OFFICE / DRIVES</p><h1>{{ 'Edit placement drive' if editing else 'Create a placement drive' }}</h1><p>Publish the role, schedule and eligibility rules students will use to check their fit.</p></div></div>
+<section class="studio-panel studio-edit-panel">
+<form method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="studio-form-grid">
+    <div><label class="form-label" for="company_name">Company name</label><input type="text" id="company_name" class="form-control" name="company_name" maxlength="100" value="{{ company.company_name|default('',true) }}" required></div>
+    <div><label class="form-label" for="role_title">Role title <span class="studio-muted">(optional)</span></label><input type="text" id="role_title" class="form-control" name="role_title" maxlength="120" value="{{ company.role_title|default('',true) }}"></div>
+    <div><label class="form-label" for="drive_date">Drive date</label><input type="date" id="drive_date" class="form-control" name="drive_date" value="{{ company.drive_date|default('',true) }}" required></div>
+    <div><label class="form-label" for="application_deadline">Application deadline <span class="studio-muted">(optional)</span></label><input type="date" id="application_deadline" class="form-control" name="application_deadline" value="{{ company.application_deadline|default('',true) }}" aria-describedby="deadline-help"><small id="deadline-help" class="form-text">If omitted, the drive date is used.</small></div>
+    <div><label class="form-label" for="eligible_branches">Eligible branches <span class="studio-muted">(optional)</span></label><input type="text" id="eligible_branches" class="form-control" name="eligible_branches" maxlength="255" placeholder="CSE, ECE, CSE (DS)" value="{{ company.eligible_branches|default('',true) }}" aria-describedby="branches-help"><small id="branches-help" class="form-text">Separate branches with commas. Leave blank for all branches.</small></div>
+    <div><label class="form-label" for="min_cgpa">Minimum CGPA <span class="studio-muted">(optional)</span></label><input type="number" id="min_cgpa" class="form-control" name="min_cgpa" min="0" max="10" step="0.01" value="{{ company.min_cgpa|default('',true) }}" aria-describedby="cgpa-help"><small id="cgpa-help" class="form-text">Leave blank if the role does not require a minimum.</small></div>
+    <div class="studio-field-wide"><label class="form-label" for="description">Role overview <span class="studio-muted">(optional)</span></label><textarea id="description" name="description" class="form-control" rows="4">{{ company.description|default('',true) }}</textarea></div>
+  </div>
+  <div class="studio-form-actions"><button type="submit" class="btn btn-primary">{{ 'Save changes' if editing else 'Create drive' }}</button><a href="{{ url_for('companies') }}" class="btn btn-outline-secondary">Cancel</a></div>
+</form>
+</section>
+{% endblock %}

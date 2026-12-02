@@ -1,5 +1,6 @@
 {% extends "layout.html" %}
 
+{% block title %}Mark attendance{% endblock %}
 {% block content %}
 
 <div class="container-fluid">
@@ -26,8 +27,9 @@
         <div class="card-body">
 
             <form method="POST">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
 
-                <table class="table table-bordered table-hover">
+                <div class="table-responsive" tabindex="0" role="region" aria-label="Attendance roster"><table class="table table-bordered table-hover">
 
                     <thead class="table-dark">
 
@@ -114,7 +116,7 @@
 
                     </tbody>
 
-                </table>
+                </table></div>
 
                 <button
                 class="btn btn-success">

@@ -1,0 +1,23 @@
+{% extends "_studio_public.html" %}
+{% from "_studio_macros.html" import notices %}
+{% block title %}{{ 'Student' if student_auth else 'Administrator' }} sign in{% endblock %}
+{% block content %}
+<div class="studio-auth">
+  <section class="studio-auth-aside"><p class="studio-kicker">{{ 'Student access' if student_auth else 'Placement office' }}</p><h1>{{ 'Take your next step.' if student_auth else 'Keep the next drive moving.' }}</h1><p>{{ 'See available drives, check whether you meet the requirements, and follow your applications.' if student_auth else 'Review applicants, update decisions, and manage drive attendance from one workspace.' }}</p><div class="studio-auth-lines" aria-hidden="true"><span></span><span></span><span></span></div></section>
+  <section class="studio-auth-form" aria-labelledby="sign-in-heading">
+    <p class="studio-kicker">{{ 'Student workspace' if student_auth else 'Admin workspace' }}</p>
+    <h2 id="sign-in-heading">Sign in</h2>
+    <p class="studio-muted">{{ 'Use your university seat number (USN).' if student_auth else 'Use your placement office credentials.' }}</p>
+    {{ notices() }}
+    <form method="post" class="studio-form-stack">
+      {% if csrf_token is defined or login_csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token if csrf_token is defined else login_csrf_token }}">{% endif %}
+      <label for="username">{{ 'USN' if student_auth else 'Username' }}</label>
+      <input id="username" name="username" autocomplete="username" required>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button class="studio-button" type="submit">Sign in <span aria-hidden="true">↗</span></button>
+    </form>
+    <a class="studio-return" href="{{ url_for('home') }}">← Switch workspace</a>
+  </section>
+</div>
+{% endblock %}

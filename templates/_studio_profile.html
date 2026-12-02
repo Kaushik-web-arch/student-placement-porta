@@ -1,0 +1,14 @@
+{% from "_studio_macros.html" import flag, empty %}
+<div class="studio-section-head"><div><p class="studio-kicker">{{ 'PLACEMENT OFFICE / STUDENTS' if profile_admin else '03 / MY PLACEMENTS' }}</p><h1>{{ 'Student record' if profile_admin else 'My placement profile' }}</h1><p>{{ 'Review the record shared with the student workspace.' if profile_admin else 'These details are used to check your fit for placement drives.' }}</p></div>
+{% if profile_admin %}<a class="btn btn-primary" href="{{ url_for('edit_student', student_id=student.id) }}">Edit student details ↗</a>{% endif %}</div>
+<div class="studio-split">
+<section class="studio-panel studio-edit-panel"><div class="studio-profile-header"><div class="studio-company-mark" aria-hidden="true">{{ student.name[:1]|upper }}</div><div><p class="studio-kicker">STUDENT RECORD</p><h2>{{ student.name }}</h2></div></div>
+<dl class="studio-definition"><div><dt>USN</dt><dd>{{ student.usn }}</dd></div><div><dt>Branch</dt><dd>{{ student.branch or 'Not recorded' }}</dd></div><div><dt>CGPA</dt><dd>{{ student.cgpa if student.cgpa is defined and student.cgpa is not none else 'Not recorded' }}</dd></div><div><dt>Email</dt><dd>{{ student.email or 'Not recorded' }}</dd></div></dl></section>
+<section class="studio-panel studio-edit-panel"><p class="studio-kicker">ATTENDANCE POLICY</p><h2>Participation status</h2>
+<p>{{ flag('Debarred','red') if student.debarred else flag('Active','green') }}</p><p><strong>{{ student.missed_companies }} of 5</strong> allowed missed drives recorded.</p>
+<progress max="5" value="{{ [student.missed_companies,5]|min }}" aria-label="Missed drives out of five"></progress><p class="studio-muted">{{ 'Individual drive eligibility may also depend on branch and CGPA.' if profile_admin else 'Contact the placement office if something here looks wrong.' }}</p></section>
+</div>
+<section class="studio-panel"><header class="studio-panel-head"><div><p class="studio-kicker">PLACEMENT RECORD</p><h2>Attendance history</h2></div></header>
+{% if history %}<div class="table-responsive" tabindex="0" role="region" aria-label="Attendance history"><table class="table"><thead><tr><th scope="col">Company</th><th scope="col">Drive date</th><th scope="col">Status</th></tr></thead><tbody>{% for row in history %}<tr><td><strong>{{ row.company_name }}</strong></td><td>{{ row.drive_date }}</td><td>{{ flag(row.status, 'green' if row.status == 'Attended' else 'red') }}</td></tr>{% endfor %}</tbody></table></div>
+{% else %}{{ empty('No attendance recorded yet','Attendance will appear here after it has been recorded.') }}{% endif %}
+</section>
