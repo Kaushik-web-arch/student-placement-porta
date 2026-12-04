@@ -27,6 +27,9 @@
     <div><small>Attendance</small>{{ flag(company.attendance_status, 'green' if company.attendance_status == 'Attended' else 'red') if company.attendance_status else flag('Not recorded') }}</div>
     {% if fit.can_apply and not status %}<form method="post" action="{{ url_for('apply_to_drive', company_id=company.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="btn btn-primary" type="submit">Apply for this drive ↗</button></form>{% endif %}
   </div>
+  {% if company.published_feedback_id %}<div class="studio-scorecard-link">
+    <a class="btn btn-outline-primary btn-sm" href="{{ url_for('student_interview_feedback', application_id=company.published_feedback_id) }}">View interview feedback<span class="visually-hidden"> for {{ company.company_name }}</span></a>
+  </div>{% endif %}
 </article>
 {% endfor %}
 </div>

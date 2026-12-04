@@ -11,7 +11,6 @@ def migrate():
         ("companies", "application_deadline", "DATE NULL"),
     )
     schema = (Path(__file__).parent / "database" / "schema.sql").read_text(encoding="utf-8")
-    applications_ddl = schema.split("CREATE TABLE IF NOT EXISTS applications", maxsplit=1)[1]
     with get_db_connection() as conn, conn.cursor() as cursor:
         for table, field, definition in columns:
             cursor.execute("""
@@ -20,7 +19,10 @@ def migrate():
             """, (table, field))
             if cursor.fetchone() is None:
                 cursor.execute(f"ALTER TABLE `{table}` ADD COLUMN `{field}` {definition}")
-        cursor.execute("CREATE TABLE IF NOT EXISTS applications" + applications_ddl)
+        for table in ("applications", "application_feedback"):
+            start = f"CREATE TABLE IF NOT EXISTS {table} ("
+            definition = schema.split(start, 1)[1].split(";", 1)[0]
+            cursor.execute(start + definition)
         conn.commit()
     print("Placement Studio schema is ready.")
 

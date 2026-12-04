@@ -202,3 +202,18 @@
 .studio-dialog::backdrop{background:#0c211bbb}
 .studio-dialog-content{padding:1.5rem}
 .studio-dialog-content form>div{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:.55rem;margin-top:1rem}
+
+/* Interview scorecards use the same panels as the application queue. */
+.studio-scorecard{max-width:56rem;padding:clamp(1rem,3vw,1.75rem)}
+.studio-scorecard .studio-panel-head{padding:0 0 .85rem;margin-bottom:1rem}
+.studio-scorecard-form,.studio-scorecard-ratings{display:grid;gap:1rem}
+.studio-scorecard-ratings{grid-template-columns:repeat(3,minmax(0,1fr))}
+.studio-scorecard-form legend,.studio-scorecard-note h3{font-size:1rem;font-weight:700}
+.studio-scorecard-form .form-label{font-weight:600}
+.studio-scorecard-form textarea{resize:vertical}
+.studio-scorecard-actions{display:flex;align-items:center;flex-wrap:wrap;gap:.65rem}
+.studio-scorecard-withdraw{margin-top:1.2rem}
+.studio-scorecard-note{margin-top:1.2rem}
+.studio-scorecard-note p{white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:0}
+.studio-scorecard-link{margin-top:.85rem}
+@media(max-width:575px){.studio-scorecard-ratings{grid-template-columns:1fr}}

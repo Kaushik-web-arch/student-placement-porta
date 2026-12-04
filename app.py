@@ -3,7 +3,7 @@
 Portfolio maintainer: Kaushik Santhosh
 """
 
-from flask import Flask, render_template, request, redirect, session, flash, url_for
+from flask import Flask, abort, render_template, request, redirect, session, flash, url_for
 import pymysql
 import pandas as pd
 import string
@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 from zipfile import BadZipFile
 from xlrd import XLRDError
 from werkzeug.security import check_password_hash, generate_password_hash
+from interview_feedback import FEEDBACK_LIMIT, RATING_FIELDS, TEXT_FIELDS, parse_feedback
 from placement_rules import APPLICATION_STATUSES, drive_details, evaluate_fit, parse_cgpa
 
 load_dotenv()
@@ -702,13 +703,15 @@ def student_companies():
             return end_deleted_student_session()
         cur.execute("""
             SELECT companies.*, attendance.status AS attendance_status,
-                   applications.status AS application_status
+                   applications.status AS application_status,
+                   f.application_id AS published_feedback_id
             FROM companies
             LEFT JOIN attendance ON attendance.id=(
                 SELECT MAX(latest.id) FROM attendance AS latest
                 WHERE latest.company_id=companies.id AND latest.student_id=%s
             )
             LEFT JOIN applications ON companies.id=applications.company_id AND applications.student_id=%s
+            LEFT JOIN application_feedback AS f ON f.application_id=applications.id AND f.published_at IS NOT NULL
             ORDER BY (companies.drive_date IS NULL), (companies.drive_date < %s),
                      companies.drive_date ASC, companies.id ASC
         """, (student["id"], student["id"], today))
@@ -779,8 +782,10 @@ def applications():
         status_counts = application_counts(cur)
         query = """
             SELECT a.id, a.status, a.applied_at, a.updated_at,
-                   s.name AS student_name, s.usn, s.branch, c.company_name, c.role_title
+                   s.name AS student_name, s.usn, s.branch, c.company_name, c.role_title,
+                   f.application_id AS feedback_id, f.published_at AS feedback_published_at
             FROM applications AS a
+            LEFT JOIN application_feedback AS f ON f.application_id=a.id
             JOIN students AS s ON a.student_id=s.id
             JOIN companies AS c ON a.company_id=c.id
         """
@@ -818,6 +823,112 @@ def update_application_status(application_id):
             conn.commit()
     flash("Application status saved.", "success")
     return redirect(location)
+
+
+@app.route("/applications/<int:application_id>/feedback", methods=["GET", "POST"])
+def edit_interview_feedback(application_id):
+    if "admin" not in session:
+        return redirect("/login")
+    if request.method == "POST" and not valid_admin_csrf():
+        abort(400, "Refresh the feedback form and try again.")
+
+    def view(application, feedback, *, submitted=None, error=None, status=200):
+        return render_template(
+            "interview_feedback_admin.html",
+            application=application, feedback=feedback or {}, values=submitted if submitted is not None else feedback or {},
+            rating_fields=RATING_FIELDS, text_fields=TEXT_FIELDS, limit=FEEDBACK_LIMIT,
+            csrf_token=admin_csrf_token(), error=error,
+        ), status
+
+    with get_db_connection() as conn, conn.cursor(pymysql.cursors.DictCursor) as cur:
+        # The same application lock serializes status adjustments and scorecard writes.
+        if request.method == "POST":
+            cur.execute("SELECT id FROM applications WHERE id=%s FOR UPDATE", (application_id,))
+            if cur.fetchone() is None:
+                abort(404)
+        cur.execute("""
+            SELECT a.id, a.status, s.name AS student_name, s.usn, c.company_name, c.role_title
+            FROM applications AS a
+            JOIN students AS s ON s.id=a.student_id
+            JOIN companies AS c ON c.id=a.company_id
+            WHERE a.id=%s
+        """, (application_id,))
+        application = cur.fetchone()
+        if application is None:
+            abort(404)
+        cur.execute("SELECT * FROM application_feedback WHERE application_id=%s", (application_id,))
+        feedback = cur.fetchone()
+        if application["status"] == "Applied" and feedback is None:
+            flash("Review the application before adding interview feedback.", "info")
+            return redirect(url_for("applications"))
+        if request.method == "GET":
+            return view(application, feedback)
+
+        intent = request.form.get("intent")
+        if intent not in {"draft", "publish", "withdraw"}:
+            abort(400)
+        revision = feedback["revision"] if feedback else 0
+        if request.form.get("revision") != str(revision):
+            return view(application, feedback, error="This scorecard has changed. The latest version is shown below; review it before saving.", status=409)
+
+        if intent == "withdraw":
+            if not feedback or not feedback["published_at"]:
+                abort(409)
+            cur.execute("""
+                UPDATE application_feedback
+                SET published_at=NULL, revision=revision+1
+                WHERE application_id=%s
+            """, (application_id,))
+            notice = "Feedback withdrawn. Your saved scorecard is now a private draft."
+        else:
+            if intent == "draft" and feedback and feedback["published_at"]:
+                abort(409, "Withdraw the published scorecard before saving it as a draft.")
+            try:
+                values = parse_feedback(request.form, publish=intent == "publish")
+            except ValueError as exc:
+                return view(application, feedback, submitted=request.form, error=str(exc), status=400)
+            payload = (
+                application_id, values["technical_skills"], values["problem_solving"],
+                values["communication"], values["strengths"], values["next_steps"], intent == "publish",
+            )
+            cur.execute("""
+                INSERT INTO application_feedback
+                    (application_id, technical_skills, problem_solving, communication, strengths, next_steps, published_at)
+                VALUES (%s, %s, %s, %s, %s, %s, IF(%s, NOW(), NULL)) AS incoming
+                ON DUPLICATE KEY UPDATE
+                    technical_skills=incoming.technical_skills, problem_solving=incoming.problem_solving,
+                    communication=incoming.communication, strengths=incoming.strengths, next_steps=incoming.next_steps,
+                    published_at=incoming.published_at, revision=application_feedback.revision+1
+            """, payload)
+            notice = "Feedback published to this student." if intent == "publish" else "Private draft saved. The student cannot see it."
+        conn.commit()
+
+    flash(notice, "success")
+    return redirect(url_for("edit_interview_feedback", application_id=application_id))
+
+
+@app.get("/student/applications/<int:application_id>/feedback")
+def student_interview_feedback(application_id):
+    if "student" not in session and "student_id" not in session:
+        return redirect("/student_login")
+    with get_db_connection() as conn, conn.cursor(pymysql.cursors.DictCursor) as cur:
+        student = get_session_student(cur)
+        if not student:
+            return end_deleted_student_session()
+        if student["first_login"]:
+            return redirect(url_for("change_password"))
+        cur.execute("""
+            SELECT f.technical_skills, f.problem_solving, f.communication,
+                   f.strengths, f.next_steps, f.published_at, c.company_name, c.role_title
+            FROM application_feedback AS f
+            JOIN applications AS a ON a.id=f.application_id
+            JOIN companies AS c ON c.id=a.company_id
+            WHERE a.id=%s AND a.student_id=%s AND f.published_at IS NOT NULL
+        """, (application_id, student["id"]))
+        feedback = cur.fetchone()
+    if feedback is None:
+        abort(404)
+    return render_template("interview_feedback_student.html", feedback=feedback, rating_fields=RATING_FIELDS)
 
 
 @app.route("/student_profile")

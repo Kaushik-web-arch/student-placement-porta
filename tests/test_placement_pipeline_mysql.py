@@ -49,7 +49,7 @@ class PlacementMySQLTests(unittest.TestCase):
             for statement in filter(None, map(str.strip, sql.split(";"))):
                 if statement.startswith(("CREATE DATABASE ", "USE ")):
                     continue
-                if legacy and statement.startswith("CREATE TABLE IF NOT EXISTS applications"):
+                if legacy and statement.startswith(("CREATE TABLE IF NOT EXISTS applications", "CREATE TABLE IF NOT EXISTS application_feedback")):
                     continue
                 if legacy:
                     for decl in ("cgpa DECIMAL(4,2),", "role_title VARCHAR(120),", "application_deadline DATE,"):
@@ -151,3 +151,120 @@ class PlacementMySQLTests(unittest.TestCase):
             cur.execute("SELECT status FROM attendance WHERE student_id=%s AND company_id=%s",
                         (student_id, ids["Demo Systems"]))
             self.assertEqual(cur.fetchall(), (("Attended",),))
+
+    def seed_feedback_scenario(self, status="Shortlisted"):
+        self.seed_schema()
+        with self.mysql.cursor() as cur:
+            cur.execute("INSERT INTO students(usn, name, first_login) VALUES ('FB001','Scorecard Student',0),('FB002','Other Student',0)")
+            cur.execute("SELECT id FROM students ORDER BY id")
+            student_id, other_id = (row[0] for row in cur.fetchall())
+            cur.execute("INSERT INTO companies(company_name,role_title) VALUES ('Interview Demo','Backend intern')")
+            company_id = cur.lastrowid
+            cur.execute("INSERT INTO applications(student_id,company_id,status) VALUES (%s,%s,%s)", (student_id, company_id, status))
+            application_id = cur.lastrowid
+            cur.execute("INSERT INTO applications(student_id,company_id,status) VALUES (%s,%s,%s)", (other_id, company_id, status))
+            other_application_id = cur.lastrowid
+        self.admin.get("/login")
+        self.admin.post("/login", data={"username": "admin", "password": "admin123", "csrf_token": self.token(self.admin, "login_csrf_token")})
+        other = portal.app.test_client()
+        for client, id in ((self.student, student_id), (other, other_id)):
+            with client.session_transaction() as session:
+                session["student_id"] = id
+        return application_id, other_application_id, other
+
+    def feedback_data(self):
+        return {
+            "technical_skills": "5", "problem_solving": "4", "communication": "3",
+            "strengths": "Explained tradeoffs clearly.", "next_steps": "Practice <script>alert(1)</script> case.",
+            "csrf_token": self.token(self.admin, "admin_csrf_token"),
+        }
+
+    def test_interview_feedback_draft_publish_edit_and_withdraw(self):
+        id, _, other = self.seed_feedback_scenario()
+        admin_path = f"/applications/{id}/feedback"
+        student_path = f"/student/applications/{id}/feedback"
+        self.assertIn(b"Add feedback", self.admin.get("/applications").data)
+        self.assertEqual(self.admin.get(admin_path).status_code, 200)
+        self.assertEqual(self.student.get(admin_path).status_code, 302)
+        self.assertEqual(self.admin.get(student_path).status_code, 302)
+        self.assertEqual(self.student.get(student_path).status_code, 404)
+
+        data = self.feedback_data()
+        r = self.admin.post(admin_path, data=dict(data, revision="0", intent="publish", csrf_token="bad"))
+        self.assertEqual(r.status_code, 400)
+        r = self.admin.post(admin_path, data=dict(data, revision="0", intent="publish", technical_skills="6"))
+        self.assertEqual(r.status_code, 400)
+        r = self.admin.post(admin_path, data=dict(data, revision="0", intent="publish", next_steps=" "))
+        self.assertIn(b"before publishing", r.data)
+        self.assertEqual(r.status_code, 400)
+        r = self.admin.post(admin_path, data=dict(data, revision="0", intent="draft", strengths="a"*801))
+        self.assertEqual(r.status_code, 400)
+        r = self.admin.post(admin_path, data=dict(data, revision="0", intent="draft", next_steps="", communication=""))
+        self.assertEqual(r.status_code, 302)
+        self.assertIn(b"Continue draft", self.admin.get("/applications").data)
+        for client in (self.student, other):
+            self.assertEqual(client.get(student_path).status_code, 404)
+            self.assertNotIn(b"View interview feedback", client.get("/student_companies").data)
+
+        self.assertEqual(self.admin.post(admin_path, data=dict(data, revision="1", intent="publish")).status_code, 302)
+        self.assertIn(b"Edit feedback", self.admin.get("/applications").data)
+        r = self.student.get(student_path)
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(b"Explained tradeoffs clearly.", r.data)
+        self.assertIn(b"5 / 5", r.data)
+        self.assertIn(b"&lt;script&gt;", r.data)
+        self.assertNotIn(b"<script>alert(1)</script>", r.data)
+        self.assertIn("no-store", r.headers["Cache-Control"])
+        self.assertIn(b"View interview feedback", self.student.get("/student_companies").data)
+        self.assertNotIn(b"View interview feedback", other.get("/student_companies").data)
+        self.assertEqual(other.get(student_path).status_code, 404)
+        self.assertEqual(other.post(admin_path, data=dict(data, revision="2", intent="publish")).status_code, 302)
+
+        stale = self.admin.post(admin_path, data=dict(data, revision="1", intent="publish", strengths="Stale revision"))
+        self.assertEqual(stale.status_code, 409)
+        self.assertNotIn(b"Stale revision", self.student.get(student_path).data)
+        self.assertEqual(self.admin.post(admin_path, data=dict(data, revision="2", intent="draft")).status_code, 409)
+        self.assertEqual(self.admin.post(admin_path, data=dict(data, revision="2", intent="publish", strengths="Updated notes.")).status_code, 302)
+        self.assertIn(b"Updated notes.", self.student.get(student_path).data)
+        self.assertEqual(self.admin.post(admin_path, data={"revision":"3", "intent":"withdraw", "csrf_token":data["csrf_token"]}).status_code, 302)
+        self.assertEqual(self.student.get(student_path).status_code, 404)
+        self.assertNotIn(b"View interview feedback", self.student.get("/student_companies").data)
+        self.assertIn(b"Updated notes.", self.admin.get(admin_path).data)
+
+        migrate()
+        migrate()
+        with self.mysql.cursor() as cur:
+            cur.execute("SELECT a.status,f.revision,f.published_at FROM applications a JOIN application_feedback f ON f.application_id=a.id WHERE a.id=%s", (id,))
+            self.assertEqual(cur.fetchone(), ("Shortlisted", 4, None))
+            cur.execute("DELETE FROM applications WHERE id=%s", (id,))
+            cur.execute("SELECT COUNT(*) FROM application_feedback WHERE application_id=%s", (id,))
+            self.assertEqual(cur.fetchone()[0], 0)
+
+    def test_unreviewed_application_cannot_get_feedback(self):
+        id, other_id, _ = self.seed_feedback_scenario(status="Applied")
+        self.assertEqual(self.admin.get(f"/applications/{id}/feedback").status_code, 302)
+        self.admin.get("/applications")
+        data = self.feedback_data()
+        self.assertEqual(self.admin.post(f"/applications/{id}/feedback", data=dict(data, revision="0", intent="publish")).status_code, 302)
+        self.assertEqual(self.admin.post(f"/applications/{other_id + 1000}/feedback", data=dict(data, revision="0", intent="publish")).status_code, 404)
+        with self.mysql.cursor() as cur:
+            cur.execute("SELECT COUNT(*) FROM application_feedback")
+            self.assertEqual(cur.fetchone()[0], 0)
+
+    def test_feedback_upgrade_preserves_existing_applications(self):
+        self.seed_schema()
+        with self.mysql.cursor() as cur:
+            cur.execute("DROP TABLE application_feedback")
+            cur.execute("INSERT INTO students(usn, name) VALUES ('EXIST1','Existing Student')")
+            student_id = cur.lastrowid
+            cur.execute("INSERT INTO companies(company_name) VALUES ('Existing Drive')")
+            company_id = cur.lastrowid
+            cur.execute("INSERT INTO applications(student_id,company_id,status) VALUES (%s,%s,'Offered')", (student_id, company_id))
+            application_id = cur.lastrowid
+        migrate()
+        migrate()
+        with self.mysql.cursor() as cur:
+            cur.execute("SELECT student_id,company_id,status FROM applications WHERE id=%s", (application_id,))
+            self.assertEqual(cur.fetchone(), (student_id, company_id, "Offered"))
+            cur.execute("SELECT COUNT(*) FROM application_feedback")
+            self.assertEqual(cur.fetchone()[0], 0)

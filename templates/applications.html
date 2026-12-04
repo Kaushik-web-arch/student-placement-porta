@@ -3,16 +3,23 @@
 {% block title %}Applications{% endblock %}
 {% block content %}
 {% set colors = {'Applied':'blue','Shortlisted':'amber','Offered':'green','Not selected':'neutral'} %}
-<div class="studio-section-head"><div><p class="studio-kicker">02 / PLACEMENT OFFICE</p><h1>Application queue</h1><p>Review incoming applications and update the decision students see in their workspace.</p></div><a href="{{ url_for('companies') }}" class="btn btn-outline-primary">Manage drives ↗</a></div>
+<div class="studio-section-head"><div><p class="studio-kicker">02 / PLACEMENT OFFICE</p><h1>Application queue</h1><p>Update application decisions and record interview feedback for students.</p></div><a href="{{ url_for('companies') }}" class="btn btn-outline-primary">Manage drives ↗</a></div>
 <nav class="studio-filters studio-panel studio-filter-buttons" aria-label="Filter by application status">
   <a href="{{ url_for('applications') }}"{% if not status_filter %} aria-current="page"{% endif %}>All applications</a>
   {% for status in statuses %}<a href="{{ url_for('applications', status=status) }}"{% if status_filter == status %} aria-current="page"{% endif %}>{{ status }} <span>{{ status_counts.get(status,0) }}</span></a>{% endfor %}
 </nav>
 <section class="studio-panel">
   <header class="studio-panel-head"><div><p class="studio-kicker">DECISIONS</p><h2>{{ status_filter or 'All applications' }}</h2></div></header>
-  {% if applications %}<div class="table-responsive" tabindex="0" role="region" aria-label="Student applications"><table class="table mb-0 studio-application-table"><thead><tr><th scope="col">Student</th><th scope="col">Company and role</th><th scope="col">Current status</th><th scope="col">Applied</th><th scope="col">Update status</th></tr></thead><tbody>
+  {% if applications %}<div class="table-responsive" tabindex="0" role="region" aria-label="Student applications"><table class="table mb-0 studio-application-table"><thead><tr><th scope="col">Student</th><th scope="col">Company and role</th><th scope="col">Current status</th><th scope="col">Applied</th><th scope="col">Update status</th><th scope="col">Interview feedback</th></tr></thead><tbody>
   {% for row in applications %}<tr><td><strong>{{ row.student_name }}</strong><small>{{ row.usn }} · {{ row.branch }}</small></td><td><strong>{{ row.company_name }}</strong><small>{{ row.role_title or 'Placement drive' }}</small></td><td>{{ flag(row.status, colors.get(row.status,'neutral')) }}</td><td>{{ row.applied_at }}</td><td>
   <form class="studio-inline-form" method="post" action="{{ url_for('update_application_status', application_id=row.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="status_filter" value="{{ status_filter }}"><label for="status-{{ row.id }}" class="visually-hidden">Decision for {{ row.student_name }} at {{ row.company_name }}</label><select id="status-{{ row.id }}" name="status" class="form-select form-select-sm">{% for status in statuses %}<option value="{{ status }}"{% if status == row.status %} selected{% endif %}>{{ status }}</option>{% endfor %}</select><button class="btn btn-primary btn-sm" type="submit">Save</button></form>
+  </td><td>
+    {% if row.feedback_id or row.status != 'Applied' %}
+    <a href="{{ url_for('edit_interview_feedback', application_id=row.id) }}" class="btn btn-outline-primary btn-sm">
+      {{ 'Edit feedback' if row.feedback_published_at else 'Continue draft' if row.feedback_id else 'Add feedback' }}
+    </a>
+    {% if row.feedback_published_at %}<small>Published</small>{% elif row.feedback_id %}<small>Private draft</small>{% endif %}
+    {% else %}<small>Available after review</small>{% endif %}
   </td></tr>{% endfor %}</tbody></table></div>
   {% else %}{{ empty('No applications in this view','New applications appear here when students apply to an open placement drive.') }}{% endif %}
 </section>

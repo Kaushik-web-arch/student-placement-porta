@@ -1,0 +1,54 @@
+{% extends "layout.html" %}
+{% from "_studio_macros.html" import flag %}
+{% block title %}Interview feedback{% endblock %}
+{% block content %}
+<div class="studio-section-head">
+  <div><p class="studio-kicker">PLACEMENT OFFICE / INTERVIEW FEEDBACK</p><h1>Interview feedback</h1>
+  <p>{{ application.student_name }} ({{ application.usn }}) · {{ application.company_name }} · {{ application.role_title or 'Placement drive' }}</p></div>
+  <a class="btn btn-outline-primary" href="{{ url_for('applications') }}">Back to applications</a>
+</div>
+<section class="studio-panel studio-scorecard" aria-labelledby="scorecard-heading">
+  <header class="studio-panel-head"><div><p class="studio-kicker">RECRUITER SCORECARD</p><h2 id="scorecard-heading">Record the interview</h2></div>
+    {{ flag('Published to student', 'green') if feedback.published_at else flag('Private draft' if feedback else 'Not started', 'neutral') }}
+  </header>
+  <p class="studio-muted">Record feedback shared by the recruiter. Ratings and notes go only to this student once you publish. This does not change the application decision.</p>
+  {% if error %}<div class="alert alert-warning" role="alert">{{ error }}</div>{% endif %}
+  <form method="post" class="studio-scorecard-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="revision" value="{{ feedback.revision or 0 }}">
+    <fieldset>
+      <legend>Ratings</legend>
+      <p id="feedback-scale" class="studio-muted">1 = needs development. 5 = strong. All three are required to publish.</p>
+      <div class="studio-scorecard-ratings">
+      {% for key, label in rating_fields %}
+        <div><label class="form-label" for="feedback-{{ key }}">{{ label }}</label>
+        <select class="form-select" id="feedback-{{ key }}" name="{{ key }}" aria-describedby="feedback-scale">
+          <option value="">Not rated</option>
+          {% for score in range(1, 6) %}
+            <option value="{{ score }}"{% if (values.get(key)|string) == (score|string) %} selected{% endif %}>{{ score }} / 5</option>
+          {% endfor %}
+        </select></div>
+      {% endfor %}
+      </div>
+    </fieldset>
+    {% for key, label in text_fields %}
+    <div>
+      <label class="form-label" for="feedback-{{ key }}">{{ label }}</label>
+      <textarea id="feedback-{{ key }}" class="form-control" name="{{ key }}" rows="3" maxlength="{{ limit }}">{{ values.get(key) or '' }}</textarea>
+    </div>
+    {% endfor %}
+    <div class="studio-scorecard-actions">
+      {% if not feedback.published_at %}<button class="btn btn-outline-primary" name="intent" value="draft">Save private draft</button>{% endif %}
+      <button class="btn btn-primary" name="intent" value="publish">{{ 'Publish changes' if feedback.published_at else 'Publish to student' }}</button>
+    </div>
+  </form>
+  {% if feedback.published_at %}
+  <form method="post" class="studio-scorecard-actions studio-scorecard-withdraw">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="revision" value="{{ feedback.revision }}">
+    <button class="btn btn-outline-danger" name="intent" value="withdraw">Withdraw published feedback</button>
+    <small class="studio-muted">Hides the published version without deleting the saved scorecard.</small>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

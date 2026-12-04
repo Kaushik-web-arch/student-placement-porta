@@ -285,3 +285,19 @@ CREATE TABLE IF NOT EXISTS applications (
     FOREIGN KEY (student_id) REFERENCES students(id) ON DELETE CASCADE,
     FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
 );
+
+-- One student-facing interview scorecard per application. Existing company feedback is untouched.
+CREATE TABLE IF NOT EXISTS application_feedback (
+    application_id BIGINT UNSIGNED PRIMARY KEY,
+    technical_skills TINYINT UNSIGNED NULL,
+    problem_solving TINYINT UNSIGNED NULL,
+    communication TINYINT UNSIGNED NULL,
+    strengths VARCHAR(800) NOT NULL,
+    next_steps VARCHAR(800) NOT NULL,
+    published_at TIMESTAMP NULL DEFAULT NULL,
+    revision INT UNSIGNED NOT NULL DEFAULT 1,
+    FOREIGN KEY (application_id) REFERENCES applications(id) ON DELETE CASCADE,
+    CHECK (technical_skills BETWEEN 1 AND 5),
+    CHECK (problem_solving BETWEEN 1 AND 5),
+    CHECK (communication BETWEEN 1 AND 5)
+);

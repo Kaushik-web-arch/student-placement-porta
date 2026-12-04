@@ -1,0 +1,20 @@
+{% extends "student_layout.html" %}
+{% from "_studio_macros.html" import flag %}
+{% block title %}Interview feedback{% endblock %}
+{% block content %}
+<div class="studio-section-head">
+  <div><p class="studio-kicker">MY PLACEMENTS / INTERVIEW FEEDBACK</p><h1>Interview feedback</h1>
+  <p>{{ feedback.company_name }} · {{ feedback.role_title or 'Placement drive' }}</p></div>
+  <a class="btn btn-outline-primary" href="{{ url_for('student_companies') }}">Back to opportunities</a>
+</div>
+<section class="studio-panel studio-scorecard" aria-labelledby="student-scorecard-heading">
+  <header class="studio-panel-head"><div><p class="studio-kicker">YOUR INTERVIEW</p><h2 id="student-scorecard-heading">Recruiter scorecard</h2></div>
+  {{ flag('Published ' ~ feedback.published_at.date(), 'green') }}</header>
+  <p class="studio-muted">Use this feedback to prepare for your next interview. Ratings go from 1 (needs development) to 5 (strong).</p>
+  <dl class="studio-triplet">
+  {% for key, label in rating_fields %}<div><dt>{{ label }}</dt><dd>{{ feedback.get(key) }} / 5</dd></div>{% endfor %}
+  </dl>
+  <div class="studio-scorecard-note"><h3>Strengths</h3><p>{{ feedback.strengths }}</p></div>
+  <div class="studio-scorecard-note"><h3>What to practice next</h3><p>{{ feedback.next_steps }}</p></div>
+</section>
+{% endblock %}
